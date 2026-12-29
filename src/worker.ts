@@ -144,10 +144,11 @@ function lastAssistant(session: any): { text: string; error?: string } {
 /** Until the agent and everything it started is idle, or it's told to stop. */
 async function settle(session: any, stopped: () => boolean): Promise<void> {
 	for (let quiet = 0; quiet < 4; ) {
+		// Looks after the wait, never before it: your answer can come in the last one, and then the agent isn't done.
+		await sleep(250);
 		if (stopped()) return;
 		const busy = session.isStreaming || session.isCompacting || session.queuedMessageCount > 0 || (session.getAsyncJobSnapshot?.()?.running?.length ?? 0) > 0;
 		quiet = busy ? 0 : quiet + 1;
-		await sleep(250);
 	}
 }
 async function halt(session: any): Promise<void> {

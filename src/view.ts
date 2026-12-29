@@ -87,6 +87,7 @@ export class BoardView {
 	/** The question on the screen. A key only ever answers that one. */
 	#shown: number | undefined;
 	#note = "";
+	readonly #skipped = new Set<number>();
 	constructor(private readonly host: ViewHost) {
 		if (host.next) {
 			this.#selected = host.board.waitingOnYou()[0]?.id;
@@ -142,7 +143,7 @@ export class BoardView {
 				const id = `T-${t.id}`;
 				const text = `${fit(id, Math.max(5, id.length + 1))}${fit(typeOf(t.kind).short, 8)}`;
 				const title = fit(clean(t.title), Math.max(4, w - 2 - width(text)));
-				out.push(chosen ? paint(C.inverse, `${"LMH"[t.priority]} ${text}${title}`) : `${mark(t)} ${paint(C.blue, text.slice(0, 5))}${paint(C.gray, text.slice(5))}${title}`);
+				out.push(chosen ? paint(C.inverse, `${"LMH"[t.priority]} ${text}${title}`.replace(/ +$/, s => "\u00a0".repeat(s.length))) : `${mark(t)} ${paint(C.blue, text.slice(0, 5))}${paint(C.gray, text.slice(5))}${title}`);
 				const more = extra?.(t);
 				if (more) out.push(paint(C.gray, fit(`       ${more}`, w)));
 			}
@@ -171,7 +172,7 @@ export class BoardView {
 		if (!t) return [this.host.next ? "Nothing is waiting on you." : "That task is gone."];
 		const waiting = board.waitingOnYou();
 		const place = waiting.findIndex(x => x.id === t.id);
-		const state = place >= 0 ? `blocked on you, ${place + 1} of ${waiting.length}` : t.merged_into ? `merged into T-${t.merged_into}` : t.status === "blocked" ? `blocked on ${clean(t.waiting_on ?? "")}` : t.status;
+		const state = place >= 0 ? `blocked on you, ${this.host.next ? Math.min(this.#skipped.size + 1, waiting.length) : place + 1} of ${waiting.length}` : t.merged_into ? `merged into T-${t.merged_into}` : t.status === "blocked" ? `blocked on ${clean(t.waiting_on ?? "")}` : t.status;
 		const out = [
 			`${paint(C.blue, `T-${t.id}`)}  ${paint(C.gray, typeOf(t.kind).name)}  ${paint([C.gray, C.yellow, C.red][t.priority]!, PRIORITIES[t.priority]!)}   ${paint(C.gray, state)}`,
 			...wrap(clean(t.title), w).map(l => paint(C.bold, l)),
@@ -207,7 +208,7 @@ export class BoardView {
 		if (t.source_ref) out.push(...wrap(`From: ${clean(t.source_ref)}`, w).map(l => paint(C.gray, l)));
 		const merged = board.mergedInto(t.id);
 		if (merged.length) out.push(...wrap(`Merged in, with their logs: ${merged.map(m => `T-${m.id}`).join(", ")}`, w).map(l => paint(C.gray, l)));
-		return out;
+		return out.filter((l, i) => l || out[i - 1]);
 	}
 	#log(w: number): string[] {
 		const { board } = this.host;
@@ -365,8 +366,11 @@ export class BoardView {
 		if (this.#screen !== "card") return;
 		if (key === "s" && this.host.next) {
 			board.db.query("UPDATE tasks SET snoozed = ? WHERE id = ?").run(Date.now(), t.id);
-			this.#selected = board.waitingOnYou()[0]?.id;
+			// On to one you haven't seen in this round, also when it's of a lower priority.
+			this.#skipped.add(t.id);
+			this.#selected = board.waitingOnYou().find(x => !this.#skipped.has(x.id))?.id;
 			this.#scroll = 0;
+			if (this.#selected === undefined) this.host.close("That's everything that waits on you.");
 			return;
 		}
 		if (key === "r" && t.status === "blocked" && !this.#need(t)) {

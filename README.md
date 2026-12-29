@@ -170,7 +170,7 @@ A server says about itself that a tool only reads. `allow.mcp` and `deny.mcp` ov
 
 ## What was tested
 
-On Linux with omp 19.8.16, with both the npm version and the official binary: 30 tests of the rules, and 12 runs in the real omp in tmux with a scripted model and a small MCP server. They cover refused and one-time approved pushes, subagents trying to get around the rules, sweeps, two agents comparing notes, splitting and merging while agents run, a short night, omp killed in the middle, and the sidebar.
+On Linux with omp 19.8.16, with both the npm version and the official binary: 31 tests of the rules, and 12 runs in the real omp in tmux with a scripted model and a small MCP server. They cover refused and one-time approved pushes, subagents trying to get around the rules, sweeps, two agents comparing notes, splitting and merging while agents run, a short night, omp killed in the middle, and the sidebar.
 
 Not tested: macOS, keeping a Mac awake, real models, real MCP servers, a full night, and terminals without tmux.
 

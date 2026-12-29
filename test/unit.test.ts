@@ -264,6 +264,7 @@ describe("easy questions", () => {
 		expect(q("Which theme?", [{ label: "Blue" }, { label: "Green" }])).toBe(false);
 		expect(q("Which theme?", [{ label: "Yes", recommended: true }, { label: "No" }])).toBe(false);
 		for (const text of ["May I use the theme?", "Should I go ahead with this theme?", "Which table should be deleted?", "Which branch gets merged?", "Which customer theme?", "Where do I deploy it?", "OK to use blue?", "Which one do I send?"]) expect(q(text)).toBe(false);
+		expect(judge({ question: "Which old files can be deleted?", options: open2 }).why).toContain('"deleted"');
 		expect(q("Which file?", [{ label: "Keep a.ts", detail: "and delete b.ts", recommended: true }, { label: "Keep b.ts" }])).toBe(false);
 	});
 });
@@ -367,6 +368,18 @@ describe("view", () => {
 		v.handleInput("1");
 		expect(b.needs(id).length).toBe(0);
 		expect(b.takeInbox(id).join()).toContain("Dark");
+	});
+	test("skip goes on to the next one, also past the only one of a high priority, and ends after the last", () => {
+		const ids = [add("Alpha one", { priority: "high" }), add("Bravo two"), add("Charlie three", { priority: "low" })];
+		for (const id of ids) b.block(id, "you", "problem");
+		let said = "";
+		const v = new BoardView({ board: b, close: s => (said = s ?? ""), height: () => 30, next: true, dir: "/" });
+		for (const id of ids) {
+			expect(plain(v)[0]).toContain(`T-${id} `);
+			expect(plain(v)[0]).toContain(`${ids.indexOf(id) + 1} of 3`);
+			v.handleInput("s");
+		}
+		expect(said).toContain("everything");
 	});
 	test("escape codes from tickets don't reach the terminal", () => {
 		add("Evil \x1b]52;c;aGk=\x07\x1b[2Jtitle");

@@ -42,8 +42,11 @@ export function judge(q: Question, extraHardWords: string[] = []): Verdict {
 		return { easy: false, why: "it's a yes or no, so it reads as an approval" };
 	}
 	const lower = text.toLowerCase();
-	const word = [...HARD, ...extraHardWords.map(w => w.toLowerCase())].find(w => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(lower));
-	if (word) return { easy: false, why: `it touches something you should decide ("${word}")` };
+	for (const w of [...HARD, ...extraHardWords.map(w => w.toLowerCase())]) {
+		// Shown as the whole word it was found in: "deleted", not "delet".
+		const found = new RegExp(`(?:^|[^\\p{L}])(${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\p{L}*)`, "u").exec(lower);
+		if (found) return { easy: false, why: `it touches something you should decide ("${found[1]}")` };
+	}
 	const pick = picks[0]!;
 	return { easy: true, answer: pick.label, value: pick.value ?? pick.label, why: "one pick, the agent recommended it, and nothing in it is on the hard list" };
 }

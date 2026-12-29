@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { keepAwake } from "./awake";
 import { type Board, type Need, oneLine, PRIORITIES } from "./board";
@@ -7,6 +8,7 @@ import { judge } from "./easy";
 import type { Host, Scheduler } from "./scheduler";
 import { stageLabel, typeOf } from "./stages";
 
+const short = (file: string) => (file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.homedir().length)}` : file);
 interface State {
 	startedAt: number;
 	stopAt: number;
@@ -113,11 +115,11 @@ export class Night {
 		fs.writeFileSync(path.join(board.home, "reports", "latest.md"), text, { mode: 0o600 });
 		board.setMeta("night", undefined);
 		board.event(null, `Night shift ended: ${why}`);
-		return `The night shift is over: ${why}. The report is in ${file}`;
+		return `The night shift is over: ${why}. The report is in ${short(file)}`;
 	}
 	lastReport(): string {
 		const file = path.join(this.#board.home, "reports", "latest.md");
-		return fs.existsSync(file) ? `${fs.readFileSync(file, "utf8")}\n${file}` : "There's no report yet.";
+		return fs.existsSync(file) ? `${fs.readFileSync(file, "utf8").replace(/^#+ /gm, "").replaceAll("**", "")}\nThe file: ${short(file)}` : "There's no report yet.";
 	}
 	/** What the night would do right now, without doing any of it. */
 	check(cwd: string): string {
