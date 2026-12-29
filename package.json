@@ -4,7 +4,7 @@
 	"private": true,
 	"description": "A task board for omp: one task per deliverable, agents that do them, and one list of what is blocked on you.",
 	"type": "module",
-	"license": "UNLICENSED",
+	"license": "MIT",
 	"keywords": [
 		"omp",
 		"oh-my-pi",
@@ -12,7 +12,8 @@
 	],
 	"files": [
 		"src",
-		"README.md"
+		"README.md",
+		"LICENSE"
 	],
 	"omp": {
 		"extensions": [

@@ -185,4 +185,4 @@ OMP_BIN=$(which omp) bun test --timeout 120000 test/omp.test.ts   # Linux, with 
 
 ## License
 
-Not chosen yet. Until there is one, all rights are reserved.
+MIT, see [LICENSE](LICENSE).
