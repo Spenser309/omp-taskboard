@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { type Board, type Need, PRIORITIES, type Task } from "./board";
 import { hhmm } from "./clock";
 import { clean, readLog } from "./log";
-import { kinds, stageLabel, typeOf } from "./stages";
+import { kinds, readDraft, stageLabel, typeOf } from "./stages";
 
 const C = { red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36, gray: 90, bold: 1, inverse: 7 } as const;
 const paint = (code: number, s: string) => `\x1b[${code}m${s}\x1b[0m`;
@@ -108,11 +108,23 @@ export class BoardView {
 	render(w: number): string[] {
 		const h = this.host.height();
 		w = Math.max(24, w);
-		const foot = this.#foot(w);
 		const body = this.#screen === "list" ? this.#list(w) : this.#screen === "card" ? this.#card(w) : this.#log(w);
-		if (!h) return [...this.#window(body, 40), "", ...foot];
-		const room = Math.max(3, h - foot.length - 1);
-		const shown = this.#window(body, room);
+		if (!h) {
+			const all = this.#window(body, 40);
+			return [...all, "", ...this.#foot(w)];
+		}
+		// The keys depend on whether there's more below, and the room depends on the keys.
+		let foot = this.#foot(w);
+		let room = 0;
+		let shown: string[] = [];
+		for (let i = 0; i < 3; i++) {
+			room = Math.max(3, h - foot.length - 1);
+			shown = this.#window(body, room);
+			const next = this.#foot(w);
+			const same = next.length === foot.length;
+			foot = next;
+			if (same) break;
+		}
 		return [...shown, ...Array(Math.max(0, room - shown.length)).fill(""), "", ...foot].slice(0, h);
 	}
 	#window(body: string[], room: number): string[] {
@@ -208,7 +220,13 @@ export class BoardView {
 		if (t.source_ref) out.push(...wrap(`From: ${clean(t.source_ref)}`, w).map(l => paint(C.gray, l)));
 		const merged = board.mergedInto(t.id);
 		if (merged.length) out.push(...wrap(`Merged in, with their logs: ${merged.map(m => `T-${m.id}`).join(", ")}`, w).map(l => paint(C.gray, l)));
-		return out.filter((l, i) => l || out[i - 1]);
+		const card = out.filter((l, i) => l || out[i - 1]);
+		const draft = !need && t.wait_kind === "review" ? readDraft(t.kind, path.join(board.home, "files", `T${t.id}`)) : undefined;
+		if (draft) {
+			const rule = (s: string) => paint(C.gray, `── ${s} `.padEnd(w, "─"));
+			card.push("", rule(fit(clean(draft.name), Math.min(w - 5, width(clean(draft.name))))), ...wrap(clean(draft.text.replace(/\r\n?/g, "\n")).trim(), w), rule(draft.cut ? "cut here, o opens it" : "end"));
+		}
+		return card;
 	}
 	#log(w: number): string[] {
 		const { board } = this.host;
@@ -234,7 +252,7 @@ export class BoardView {
 			wrap(list.trim().split(/ {2,}/).map(k => k.replaceAll(" ", "\u00a0")).join("  "), w).map(l => l.replaceAll("\u00a0", " ").replace(/(^| {2})(\S+)/g, (_, a, k) => `${a}${paint(C.yellow, k)}`));
 		if (this.#input) return [...wrap(`${this.#input.label}`, w).map(l => paint(C.bold, l)), ...wrap(`> ${clean(this.#input.value)}█`, w), paint(C.gray, "enter sends, esc cancels")];
 		const out = this.#note ? wrap(this.#note, w).map(l => paint(C.green, l)) : [];
-		const more = this.#below > 0 ? [paint(C.gray, `↓ ${this.#below} more lines`)] : [];
+		const more = this.#below > 0 ? [paint(C.gray, `↓ ${this.#below} more line${this.#below === 1 ? "" : "s"}, space for the next page`)] : [];
 		if (this.#screen === "log") return [...out, ...more, ...keys("↑↓ scroll  g top  d direct  esc back")];
 		if (this.#screen === "list") {
 			const night = this.host.board.meta<{ stopAt: number }>("night");

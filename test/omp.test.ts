@@ -112,7 +112,7 @@ test("finished work gets a second look: its own answer first, then the work", as
 	expect(fs.readFileSync(path.join(o.repo, "a.txt"), "utf8")).toBe("hello\n");
 	expect(o.board.refusals(id).length).toBe(2);
 	await o.type("/next");
-	await o.until("it on the card", () => o.screen().includes("Confidence: high"));
+	await o.until("it on the card, with the draft", () => o.screen().includes("Confidence: high") && /message\.md ─+\s+To: Sam\s+Hi/.test(o.screen()));
 });
 
 test("your answer reaches an agent in the middle of a pass", async () => {

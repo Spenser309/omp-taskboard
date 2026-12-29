@@ -348,6 +348,7 @@ describe("view", () => {
 		let said = "";
 		const v = new BoardView({ board: b, close: s => (said = s ?? ""), height: () => 20, next: true, dir: "/" });
 		for (const l of plain(v)) expect(Bun.stringWidth(l)).toBeLessThanOrEqual(44);
+		expect(plain(new BoardView({ board: b, close() {}, height: () => 20, next: true, dir: "/" })).join("\n")).not.toContain("approve once");
 		v.handleInput("y");
 		expect(b.needs(id).length).toBe(1);
 		for (let i = 0; i < 20; i++) (v.handleInput("\x1b[6~"), v.render(44));
@@ -380,6 +381,58 @@ describe("view", () => {
 			v.handleInput("s");
 		}
 		expect(said).toContain("everything");
+	});
+	test("work up for review shows the draft itself, to its last line, and nothing in it reaches the terminal as a code", () => {
+		const id = add("Reply to Sam", { kind: "email" });
+		const folder = path.join(home, "files", `T${id}`);
+		fs.mkdirSync(folder, { recursive: true });
+		fs.writeFileSync(path.join(folder, "thread.md"), "NOTES");
+		const file = path.join(folder, "email.md");
+		const body = Array.from({ length: 60 }, (_, i) => `Line ${i} of the body.`).join("\r\n");
+		fs.writeFileSync(file, `To: sam@example.invalid\nCc: kim@example.invalid\nSubject: Dates\n\n\x1b[2J\x1b]52;c;aGk=\x07\x9b2J\u202eHi Sam\n${body}\nLAST`);
+		b.block(id, "you", "question");
+		const v = new BoardView({ board: b, close() {}, height: () => 24, next: true, dir: "/" });
+		expect(plain(v).join("\n")).not.toContain("Subject:");
+		b.block(id, "you", "review", "It picks the second week.");
+		const first = v.render(44).join("\n");
+		for (const s of ["second week", "email.md", "To: sam@example.invalid", "Cc: kim@example.invalid", "Subject: Dates", "Hi Sam", "more lines, space"]) expect(first).toContain(s);
+		expect(first).not.toContain("NOTES");
+		expect(first.replace(/\x1b\[\d+m/g, "")).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
+		let seen = first;
+		for (let i = 0; i < 6; i++) (v.handleInput(" "), (seen += `\n${plain(v).join("\n")}`));
+		for (let i = 0; i < 60; i++) expect(seen).toContain(`Line ${i} of the body.`);
+		expect(plain(v).join("\n")).toMatch(/LAST\n── end/);
+		for (const l of plain(v)) expect(Bun.stringWidth(l)).toBeLessThanOrEqual(44);
+		// A big one is cut and says so. A link, a pipe, a picture or a missing file shows nothing.
+		fs.writeFileSync(file, "word ".repeat(40_000));
+		v.handleInput("\x1b[A");
+		for (let i = 0; i < 200; i++) v.handleInput(" ");
+		expect(plain(v).join("\n")).toContain("cut here, o opens it");
+		const none = () => expect(plain(v).join("\n")).not.toContain("email.md");
+		fs.rmSync(file);
+		none();
+		fs.writeFileSync(path.join(home, "secret"), "SECRET");
+		fs.symlinkSync(path.join(home, "secret"), file);
+		none();
+		fs.rmSync(file);
+		Bun.spawnSync(["mkfifo", file]);
+		none();
+		fs.rmSync(file);
+		fs.writeFileSync(file, Buffer.from([137, 80, 0, 1]));
+		none();
+	});
+	test("each kind shows its own file for review", () => {
+		const show = (kind: string, file: string) => {
+			const id = add(`Work on ${kind}`, { kind, dir: `/tmp/${kind}` });
+			const folder = path.join(home, "files", `T${id}`);
+			fs.mkdirSync(folder, { recursive: true });
+			fs.writeFileSync(path.join(folder, file), `Text of ${kind}`);
+			b.block(id, "you", "review");
+			const v = new BoardView({ board: b, close() {}, height: () => 40, next: true, dir: "/" });
+			expect(plain(v).join("\n")).toContain(`Text of ${kind}`);
+			b.complete(id);
+		};
+		for (const [kind, file] of Object.entries({ pr: "pr.md", deck: "deck.md", email: "email.md", message: "message.md", plan: "plan.md", investigation: "investigation.md", questions: "questions.md", doc: "doc.md", other: "names.txt" })) show(kind, file);
 	});
 	test("escape codes from tickets don't reach the terminal", () => {
 		add("Evil \x1b]52;c;aGk=\x07\x1b[2Jtitle");

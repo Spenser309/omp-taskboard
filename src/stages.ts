@@ -214,6 +214,32 @@ export const stageLabel = (t: { kind: string; stage: string | null }) => {
 	return `${stage.name} ${n + 1}/${of}`;
 };
 
+const MOST = 64 * 1024;
+/** The finished work itself: the last file its stages check for, or the only file there is. Undefined when there's nothing to show. */
+export function readDraft(kind: string, folder: string): { name: string; text: string; cut: boolean } | undefined {
+	let name = typeOf(kind).stages.flatMap(s => s.check?.files ?? []).at(-1);
+	try {
+		if (!name) {
+			const all = fs.readdirSync(folder);
+			if (all.length !== 1) return undefined;
+			name = all[0]!;
+		}
+		// An agent made it: only a plain file, never a link to something else or a pipe that hangs.
+		const fd = fs.openSync(path.join(folder, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+		try {
+			const stat = fs.fstatSync(fd);
+			if (!stat.isFile()) return undefined;
+			const buf = Buffer.alloc(Math.min(stat.size, MOST));
+			const body = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0));
+			return body.includes(0) || !body.length ? undefined : { name, text: new TextDecoder().decode(body), cut: stat.size > MOST };
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch {
+		return undefined;
+	}
+}
+
 const FIGURE = /\d/;
 /** Lines with a figure but no source. */
 export function unsourced(text: string): string[] {
