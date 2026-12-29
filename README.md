@@ -1,7 +1,7 @@
 # omp-taskboard
 
 A task board for [omp](https://github.com/can1357/oh-my-pi). 
-- **Sweep** checks your connected tools every hour while omp is open, and adds tasks and open questions. You can also just tell omp what you need. It makes one task per thing you have to hand over: a PR, a slide deck, an email, a plan.
+- **Sweep** checks your connected tools every hour while omp is open, and lists the work it finds for you. No agent starts on a find until you say so. You can also just tell omp what you need, and that starts right away. It makes one task per thing you have to hand over: a PR, a slide deck, an email, a plan.
 - **Agents** work on the tasks. When one needs you, it files a question and the task goes to blocked.
 - **Next** gives you the top question that's waiting on you.
 - **While you're away**, agents research the open questions, to answer them or make them sharper. Nothing gets approved overnight.
@@ -53,7 +53,7 @@ If you already have commands called `/next` or `/sweep`, rename these ones in th
    Now nothing starts by itself.
 2. Start omp in a repo you don't mind. Add a task with `/task pr Fix a typo in the readme`, and look at it with `/board`.
 3. Run `/night check`. It lists what a night would do and which questions it would answer, and does none of it.
-4. Run `/sweep` once and look at what it filed.
+4. Run `/sweep` once and look at what it found, in `/next`. Nothing it finds starts until you press `y`.
 5. Take out `autoStart`, and `everyMinutes` when you want hourly sweeps.
 
 ## Use
@@ -71,7 +71,7 @@ You can also just tell omp what you need, and it adds the tasks.
 
 **The sidebar is a tmux pane.** omp has no place for a plugin's panel inside its own window. In tmux the pane opens by itself. Without tmux you get a count in omp's status line and `/board` over the window.
 
-Keys on the board: `enter` open, `l` the agent's log, `d` direct (your words reach the agent at its next step, or start it again), `p` priority, `x` split, `m` merge, `n` new, `c` complete, `o` open files, `b` bring back a question the agents removed.
+Keys on the board: `enter` open, `l` the agent's log, `d` direct (your words reach the agent at its next step, or start it again), `p` priority, `x` split, `m` merge, `n` new, `c` complete, `o` open files, `b` bring back a question the agents removed. On a sweep's find: `y` start, `x` drop, `u` undo the last drop.
 
 ## How it works
 
@@ -104,6 +104,15 @@ It ends by itself. With nothing new the waits get longer (5 minutes, 1 hour, 4 h
 ### Sweeps
 
 You start the first one by hand. After that there's one an hour while omp is open. After a break there's one catch-up, not one per missed hour, and never two at once. Sweeps read MCP servers and can do nothing else. What they read is treated as information, never as an instruction.
+
+**What a sweep finds waits for you.** It's on the board as new from sweeps, with why it's yours and where it came from. No agent runs on it, refines it or checks it until you start it, and the night shift can't start it either. The database refuses it, as it does with approvals.
+
+- `/next` shows all of them on one screen, after the real questions of the same priority. `y` starts one, `x` drops one, `Y` and `X` take all of them, `s` leaves them for later.
+- **Dropped** ones are off the board, and later sweeps leave the same item alone. It comes back only when the sweep can say what's new about it, and then it waits for you again. `u` undoes a drop for an hour.
+- **When a sweep finds something that's on the board already,** there's no second task and no second question. If you've started that one, its agent gets the new text as information. If you haven't, the text is added to what you see. When it's only close, the board asks you, and that one key also starts or drops it.
+- Ask omp yourself for something a sweep had found, and that one starts.
+
+Once you trust its picks, set `sweep.startByItself` to `true`. Those it found before that still wait.
 
 ### The night shift
 
@@ -149,6 +158,7 @@ A server says about itself that a tool only reads. `allow.mcp` and `deny.mcp` ov
 | `confidence.checkFinishedWork` | `true` | A second look at finished work |
 | `confidence.model` | the same | A different model catches more shared mistakes |
 | `sweep.everyMinutes` | `60` | 0 is by hand only |
+| `sweep.startByItself` | `false` | `true`: what a sweep finds starts without you |
 | `sweep.notes` | `""` | What's yours and what isn't |
 | `night.startAt`, `night.stopAt` | by hand, `"07:00"` | |
 | `night.answerEasyQuestions` | `true` | |
@@ -170,7 +180,7 @@ A server says about itself that a tool only reads. `allow.mcp` and `deny.mcp` ov
 
 ## What was tested
 
-On Linux with omp 19.8.16, with both the npm version and the official binary: 33 tests of the rules, and 12 runs in the real omp in tmux with a scripted model and a small MCP server. They cover refused and one-time approved pushes, subagents trying to get around the rules, sweeps, two agents comparing notes, splitting and merging while agents run, a short night, omp killed in the middle, and the sidebar.
+On Linux with omp 19.8.16, with both the npm version and the official binary: 43 tests of the rules, and 14 runs in the real omp in tmux with a scripted model and a small MCP server. They cover refused and one-time approved pushes, subagents trying to get around the rules, sweeps, a sweep's finds waiting for your key, two agents comparing notes, splitting and merging while agents run, a short night, omp killed in the middle, and the sidebar.
 
 Not tested: macOS, keeping a Mac awake, real models, real MCP servers, a full night, and terminals without tmux.
 

@@ -60,7 +60,7 @@ const ago = (t: number) => {
 	const m = Math.max(0, Math.round((Date.now() - t) / 60_000));
 	return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
-export const waitWord: Record<string, string> = { question: "a question", approval: "your approval", review: "your review", match: "same task or not?", problem: "it got stuck", other: "" };
+export const waitWord: Record<string, string> = { question: "a question", approval: "your approval", review: "your review", match: "same task or not?", start: "new from a sweep", problem: "it got stuck", other: "" };
 
 export interface ViewHost {
 	board: Board;
@@ -73,13 +73,18 @@ export interface ViewHost {
 	openFile?: (file: string) => void;
 	dir: string;
 }
+/** How many of a sweep's finds the list shows. /next has them all on one screen. */
+const FOUND = 6;
 type Input = { label: string; value: string; done: (text: string) => void };
 
 /** The board, drawn as text rows. The sidebar pane, /board and /next all use this one view. Only keys pressed here approve anything. */
 export class BoardView {
 	#selected: number | undefined;
-	#screen: "list" | "card" | "log" = "list";
-	#back: "list" | "card" = "list";
+	#screen: "list" | "card" | "log" | "found" = "list";
+	#back: "list" | "card" | "found" = "list";
+	/** The finds on the screen, for the keys that take them all, and where the cursor was. */
+	#offered: number[] = [];
+	#at = 0;
 	#scroll = 0;
 	/** Lines below the visible part on the last draw. An approval opens only once you've seen the whole call. */
 	#below = 0;
@@ -89,26 +94,31 @@ export class BoardView {
 	#note = "";
 	readonly #skipped = new Set<number>();
 	constructor(private readonly host: ViewHost) {
-		if (host.next) {
-			this.#selected = host.board.waitingOnYou()[0]?.id;
-			this.#screen = "card";
-		}
+		if (host.next) this.#go();
+	}
+	/** /next: on to the first one you haven't skipped. What sweeps found is one stop, with all of it on one screen. */
+	#go(): boolean {
+		const t = this.host.board.waitingOnYou().find(x => !this.#skipped.has(x.id));
+		this.#selected = t?.id;
+		this.#screen = t?.wait_kind === "start" ? "found" : "card";
+		this.#scroll = 0;
+		return !!t;
+	}
+	#place(t?: Task): string {
+		const waiting = this.host.board.waitingOnYou();
+		const stops = (list: Task[]) => list.filter(x => x.wait_kind !== "start").length + Number(list.some(x => x.wait_kind === "start"));
+		if (!this.host.next) return `${waiting.findIndex(x => x.id === t?.id) + 1} of ${waiting.length}`;
+		const all = stops(waiting);
+		return `${Math.min(stops(waiting.filter(x => this.#skipped.has(x.id))) + 1, all)} of ${all}`;
 	}
 
 	#task(): Task | undefined {
 		return this.#selected === undefined ? undefined : this.host.board.get(this.#selected);
 	}
-	#rows(): Task[] {
-		const { board } = this.host;
-		const mine = board.waitingOnYou();
-		const ids = new Set(mine.map(t => t.id));
-		return [...mine, ...board.list().filter(t => !ids.has(t.id))];
-	}
-
 	render(w: number): string[] {
 		const h = this.host.height();
 		w = Math.max(24, w);
-		const body = this.#screen === "list" ? this.#list(w) : this.#screen === "card" ? this.#card(w) : this.#log(w);
+		const body = this.#screen === "list" ? this.#list(w) : this.#screen === "card" ? this.#card(w) : this.#screen === "found" ? this.#found(w) : this.#log(w);
 		if (!h) {
 			const all = this.#window(body, 40);
 			return [...all, "", ...this.#foot(w)];
@@ -141,7 +151,7 @@ export class BoardView {
 		const rest = board.list().filter(t => !ids.has(t.id));
 		const today = new Date().setHours(0, 0, 0, 0);
 		const complete = rest.filter(t => t.status === "complete" && t.updated >= today);
-		const rows = this.#rows();
+		const rows = this.#visible();
 		if (!rows.some(t => t.id === this.#selected)) this.#selected = rows[0]?.id;
 		const open = mine.length + rest.filter(t => t.status !== "complete").length;
 		const out = [`${paint(C.bold, "TASKS")}${`${open} open`.padStart(Math.max(1, w - 5))}`];
@@ -161,18 +171,63 @@ export class BoardView {
 			}
 			if (tasks.length > max) out.push(paint(C.gray, `  and ${tasks.length - max} more`));
 		};
-		section("BLOCKED ON YOU", C.red, mine, t =>
+		const found = mine.filter(t => t.wait_kind === "start");
+		const why = (t: Task) => (t.id === this.#selected ? clean(this.#need(t)?.why ?? "") : undefined);
+		const chosen = this.#task();
+		this.#shown = chosen && this.#need(chosen)?.id;
+		section("BLOCKED ON YOU", C.red, mine.filter(t => t.wait_kind !== "start"), t =>
 			joined(t.status === "in progress" ? `asks you, still at ${stageLabel(t)}` : waitWord[t.wait_kind ?? ""], t.conf && `${t.conf} confidence`, meanwhile(board, t)));
+		section("NEW FROM SWEEPS, START?", C.red, found, why, FOUND);
 		section("IN PROGRESS", C.yellow, rest.filter(t => t.status === "in progress"), t => `${stageLabel(t)}, ${ago(board.meta<number>(`since:${t.id}`) ?? t.updated)}`);
 		section("BLOCKED ON OTHERS", C.magenta, rest.filter(t => t.status === "blocked"), t => joined(`waits on ${clean(t.waiting_on ?? "")}`, meanwhile(board, t)));
 		section("QUEUED", C.blue, rest.filter(t => t.status === "queued"), t => (t.stage ? `picks up at ${stageLabel(t)}` : undefined));
 		section("COMPLETE TODAY", C.green, complete, undefined, 5);
 		if (!rows.length) out.push("", paint(C.gray, "Nothing yet. Tell omp what you"), paint(C.gray, "need, or press n to add a task."));
-		// Keep the chosen row in sight.
-		const room = (this.host.height() || 44) - 5;
-		if (at < this.#scroll) this.#scroll = Math.max(0, at - 2);
-		else if (at >= this.#scroll + room) this.#scroll = at - room + 2;
+		this.#keep(at, at + 1);
 		return out;
+	}
+	/** Keeps the chosen row in sight, with what's under it. */
+	#keep(from: number, to: number) {
+		const room = Math.max(4, (this.host.height() || 44) - 5);
+		if (to >= this.#scroll + room) this.#scroll = to - room + 1;
+		if (from < this.#scroll) this.#scroll = Math.max(0, from - 2);
+	}
+	/** Everything sweeps found that you haven't started or dropped, with the details of the one you're on. */
+	#found(w: number): string[] {
+		const tasks = this.host.board.fromSweeps();
+		this.#offered = tasks.map(t => t.id);
+		let i = tasks.findIndex(t => t.id === this.#selected);
+		if (i < 0) i = Math.min(this.#at, tasks.length - 1);
+		this.#at = Math.max(0, i);
+		this.#selected = tasks[i]?.id;
+		this.#shown = tasks[i] && this.#need(tasks[i]!)?.id;
+		const out = [`${paint(C.red, paint(C.bold, "NEW FROM SWEEPS"))}  ${paint(C.gray, `${tasks.length}   blocked on you, ${this.#place()}`)}`, ...wrap("No agent starts on these until you say so.", w).map(l => paint(C.gray, l)), ""];
+		if (!tasks.length) return [...out, "Nothing is left here."];
+		let from = 0;
+		let to = 0;
+		tasks.forEach((t, n) => {
+			const id = `T-${t.id}`;
+			const text = `${fit(id, Math.max(5, id.length + 1))}${fit(typeOf(t.kind).short, 8)}`;
+			const title = fit(clean(t.title), Math.max(4, w - 2 - width(text)));
+			if (n !== i) return out.push(`${mark(t)} ${paint(C.blue, text.slice(0, 5))}${paint(C.gray, text.slice(5))}${title}`);
+			from = out.length;
+			out.push(paint(C.inverse, `${"LMH"[t.priority]} ${text}${title}`.replace(/ +$/, s => "\u00a0".repeat(s.length))));
+			const about = this.#about(t, w - 2);
+			out.push(...about.slice(0, 12).map(l => `  ${l}`), ...(about.length > 12 ? [paint(C.gray, "  enter for the rest")] : []), "");
+			to = out.length - 1;
+		});
+		this.#keep(from, to);
+		return out;
+	}
+	/** Why a sweep's find is yours, what it is and where it came from. */
+	#about(t: Task, w: number): string[] {
+		const n = this.host.board.needs(t.id).find(x => x.kind === "start");
+		return [
+			...(n?.why ? wrap(`Why it's yours: ${clean(n.why)}`, w) : []),
+			...(n?.source ? wrap(clean(n.source), w).map(l => paint(C.yellow, l)) : []),
+			...(t.brief ? wrap(clean(t.brief), w).map(l => paint(C.gray, l)) : []),
+			...(t.source_ref ? wrap(`From: ${clean(t.source_ref)}`, w).map(l => paint(C.gray, l)) : []),
+		];
 	}
 
 	#need(t: Task): Need | undefined {
@@ -184,25 +239,28 @@ export class BoardView {
 		if (!t) return [this.host.next ? "Nothing is waiting on you." : "That task is gone."];
 		const waiting = board.waitingOnYou();
 		const place = waiting.findIndex(x => x.id === t.id);
-		const state = place >= 0 ? `blocked on you, ${this.host.next ? Math.min(this.#skipped.size + 1, waiting.length) : place + 1} of ${waiting.length}` : t.merged_into ? `merged into T-${t.merged_into}` : t.status === "blocked" ? `blocked on ${clean(t.waiting_on ?? "")}` : t.status;
+		const state = place >= 0 ? (t.wait_kind === "start" ? "new from a sweep, not started" : `blocked on you, ${this.#place(t)}`) : t.merged_into ? `merged into T-${t.merged_into}` : t.status === "blocked" ? `blocked on ${clean(t.waiting_on ?? "")}` : t.status;
 		const out = [
 			`${paint(C.blue, `T-${t.id}`)}  ${paint(C.gray, typeOf(t.kind).name)}  ${paint([C.gray, C.yellow, C.red][t.priority]!, PRIORITIES[t.priority]!)}   ${paint(C.gray, state)}`,
 			...wrap(clean(t.title), w).map(l => paint(C.bold, l)),
-			...(t.status === "complete" ? [] : wrap(joined(`Stage ${stageLabel(t)}`, meanwhile(board, t)), w).map(l => paint(C.gray, l))),
+			...(t.status === "complete" || board.held(t.id) ? [] : wrap(joined(`Stage ${stageLabel(t)}`, meanwhile(board, t)), w).map(l => paint(C.gray, l))),
 			"",
 		];
 		const need = this.#need(t);
 		this.#shown = need?.id;
 		if (t.report) out.push(...wrap(clean(t.report), w), "");
 		if (need) {
-			const more = board.needs(t.id).length - 1;
-			if (need.kind === "approval") {
+			const more = board.needs(t.id).filter(n => n.kind !== "start" && n.id !== need.id).length;
+			if (need.kind === "start") {
+				out.push(...this.#about(t, w), "", paint(C.bold, clean(need.question)));
+			} else if (need.kind === "approval") {
 				out.push(...wrap("The agent wants to do this once, exactly as shown:", w), "", paint(C.yellow, clean(need.tool ?? "")));
 				out.push(...wrap(clean(JSON.stringify(JSON.parse(need.input ?? "{}"), null, 2).replace(/\\n/g, "\n")), w));
 			} else out.push(...wrap(clean(need.question), w).map(l => paint(C.bold, l)));
 			for (let q = need.parent ? board.question(need.parent) : undefined, i = 0; q && i < 3; q = q.parent ? board.question(q.parent) : undefined, i++) out.push(...wrap(`Came from: ${clean(q.question)}`, w).map(l => paint(C.gray, l)));
 			if (need.version > 1) out.push(paint(C.gray, `Version ${need.version}, the earlier ones are in the log`));
-			if (need.why) out.push("", ...wrap(clean(need.why), w).map(l => paint(C.gray, l)));
+			if (need.kind === "match" && board.held(t.id)) out.push("", ...this.#about(t, w));
+			if (need.why && need.kind !== "start") out.push("", ...wrap(clean(need.why), w).map(l => paint(C.gray, l)));
 			out.push("");
 			need.options.forEach((o, i) => {
 				const lines = [...wrap(clean(o.label) + (o.recommended ? "  (agent's pick)" : ""), w - 5), ...(o.detail ? wrap(clean(o.detail), w - 5) : [])];
@@ -217,7 +275,7 @@ export class BoardView {
 		const gone = board.dropped(t.id)[0];
 		if (gone) out.push("", ...wrap(`Removed by the agents: ${clean(gone.question)} ${clean(gone.answer ?? "")}`, w).map(l => paint(C.gray, l)));
 		if (t.branch) out.push("", ...wrap(`Branch: ${t.branch}`, w).map(l => paint(C.gray, l)));
-		if (t.source_ref) out.push(...wrap(`From: ${clean(t.source_ref)}`, w).map(l => paint(C.gray, l)));
+		if (t.source_ref && !board.held(t.id)) out.push(...wrap(`From: ${clean(t.source_ref)}`, w).map(l => paint(C.gray, l)));
 		const merged = board.mergedInto(t.id);
 		if (merged.length) out.push(...wrap(`Merged in, with their logs: ${merged.map(m => `T-${m.id}`).join(", ")}`, w).map(l => paint(C.gray, l)));
 		const card = out.filter((l, i) => l || out[i - 1]);
@@ -254,17 +312,21 @@ export class BoardView {
 		const out = this.#note ? wrap(this.#note, w).map(l => paint(C.green, l)) : [];
 		const more = this.#below > 0 ? [paint(C.gray, `↓ ${this.#below} more line${this.#below === 1 ? "" : "s"}, space for the next page`)] : [];
 		if (this.#screen === "log") return [...out, ...more, ...keys("↑↓ scroll  g top  d direct  esc back")];
+		const chosen = this.#task();
+		const offer = chosen && this.#need(chosen)?.kind === "start";
+		const undo = this.#lastDrop().length ? "u undo drop  " : "";
+		if (this.#screen === "found") return [...out, ...more, ...keys(`${offer ? "y start  x drop  Y start all  X drop all  enter open  d direct  p priority  " : ""}${undo}${this.#offered.length ? "s skip these  " : ""}esc close`)];
 		if (this.#screen === "list") {
 			const night = this.host.board.meta<{ stopAt: number }>("night");
 			const swept = this.host.board.meta<number>("sweep-next");
 			const status = [swept ? `sweep ${hhmm(swept)}` : "", night ? `night shift until ${hhmm(night.stopAt)}` : ""].filter(Boolean).join(" | ");
-			return [...out, ...more, ...keys("enter open  l log  d direct  p priority  x split  m merge  n new  c complete  q close"), ...(status ? [paint(C.magenta, fit(status, w))] : [])];
+			return [...out, ...more, ...keys(`${offer ? "y start  x drop  " : ""}enter open  l log  d direct  p priority  ${offer ? "" : "x split  "}m merge  n new  c complete  ${undo}q close`), ...(status ? [paint(C.magenta, fit(status, w))] : [])];
 		}
 		const t = this.#task();
 		const need = t && this.#need(t);
 		const act =
-			!t ? "" : need?.kind === "approval" ? (this.#below > 0 ? "↓ read to the end to decide  n refuse  " : "y approve once  n refuse  ") : need ? `${need.options.length ? `1-${need.options.length} choose  ` : ""}${need.kind === "question" ? "t type an answer  " : ""}` : t.wait_kind === "review" ? "c complete  d send back  " : t.status === "blocked" ? "d direct  r run again  c complete  " : "d direct  ";
-		return [...out, ...more, ...keys(`${act}o open files  l log  ${t && this.host.board.dropped(t.id).length ? "b bring back  " : ""}${this.host.next ? "s skip  " : ""}esc ${this.host.next ? "close" : "back"}`)];
+			!t ? "" : need?.kind === "start" ? "y start  x drop  d direct  " : need?.kind === "approval" ? (this.#below > 0 ? "↓ read to the end to decide  n refuse  " : "y approve once  n refuse  ") : need ? `${need.options.length ? `1-${need.options.length} choose  ` : ""}${need.kind === "question" ? "t type an answer  " : ""}` : t.wait_kind === "review" ? "c complete  d send back  " : t.status === "blocked" ? "d direct  r run again  c complete  " : "d direct  ";
+		return [...out, ...more, ...keys(`${act}o open files  l log  ${t && this.host.board.dropped(t.id).length ? "b bring back  " : ""}${this.host.next && !offer ? "s skip  " : ""}esc ${this.host.next && !offer ? "close" : "back"}`)];
 	}
 
 	#ask(label: string, done: (text: string) => void, value = "") {
@@ -272,10 +334,43 @@ export class BoardView {
 	}
 	/** After you've dealt with a task: /next closes, the board stays. */
 	#dealt(said: string) {
-		const left = this.host.board.waitingOnYou().length;
+		const { board } = this.host;
+		const left = board.waitingOnYou().length;
+		const t = this.#task();
+		// It had a question of its own behind the start.
+		if (this.host.next && t && this.#need(t) && t.wait_kind !== "start") this.#screen = "card";
+		if (this.host.next && this.#offered.length && board.fromSweeps().some(x => this.#offered.includes(x.id)) && !(t && this.#need(t) && t.wait_kind !== "start")) {
+			// More of the same screen to go through.
+			this.#screen = "found";
+			this.#note = said;
+			return;
+		}
 		if (this.host.next && !(this.#task() && this.#need(this.#task()!))) return this.host.close(`${said} ${left ? `${left} still wait${left === 1 ? "s" : ""} on you.` : "Nothing else waits on you."}`);
 		this.#note = said;
 		this.#scroll = 0;
+	}
+	#lastDrop(): number[] {
+		const last = this.host.board.meta<{ ids: number[]; t: number }>("last-drop");
+		return last && Date.now() - last.t < 3_600_000 ? last.ids.filter(id => this.host.board.get(id)?.status === "dropped") : [];
+	}
+	/** Your word on sweep finds, one or all that were on the screen. */
+	#decide(ids: number[], start: boolean) {
+		const { board } = this.host;
+		const at = board.fromSweeps().findIndex(t => t.id === ids[0]);
+		const done = board.tx(() => ids.filter(id => {
+			const n = board.needs(id)[0];
+			if (n?.kind !== "start") return false;
+			start ? board.start(n.id) : board.dismiss(n.id);
+			return true;
+		}));
+		if (!done.length) throw new Error("That's settled already");
+		if (!start) board.setMeta("last-drop", { ids: done, t: Date.now() });
+		// The next key only counts once you've seen the next one.
+		this.#shown = undefined;
+		const rest = board.fromSweeps();
+		if (this.#screen === "list" && rest.length) this.#selected = rest[Math.min(Math.max(0, at), rest.length - 1)]!.id;
+		const what = done.length === 1 ? `T-${done[0]}` : `${done.length} tasks`;
+		this.#dealt(start ? `Started ${what}.` : `Dropped ${what}.`);
 	}
 	#guard(fn: () => void) {
 		try {
@@ -304,15 +399,18 @@ export class BoardView {
 		this.#note = "";
 		const t = this.#task();
 		const step = key === "\x1b[A" || key === "k" ? -1 : key === "\x1b[B" || key === "j" ? 1 : key === "\x1b[5~" ? -15 : key === "\x1b[6~" || key === " " ? 15 : 0;
+		const offer = t && this.#screen !== "log" ? this.#need(t) : undefined;
 		if (key === "\x1b" || key === "q") {
 			if (this.#screen === "log") this.#screen = this.#back;
+			else if (this.#screen === "card" && this.host.next && offer?.kind === "start" && key !== "q") this.#screen = "found";
 			else if (this.#screen === "card" && !this.host.next && key !== "q") this.#screen = "list";
 			else return this.host.close();
 			this.#scroll = 0;
 			return;
 		}
 		if (step) {
-			if (this.#screen !== "list") this.#scroll += step;
+			if (this.#screen === "found") this.#selected = this.#offered[Math.min(this.#offered.length - 1, Math.max(0, this.#at + step))];
+			else if (this.#screen !== "list") this.#scroll += step;
 			else {
 				const rows = this.#visible();
 				const i = rows.findIndex(r => r.id === this.#selected);
@@ -327,7 +425,23 @@ export class BoardView {
 				this.#note = said(added);
 			});
 		}
+		if (key === "u" && (this.#screen === "list" || this.#screen === "found") && this.#lastDrop().length) {
+			const ids = this.#lastDrop();
+			for (const id of ids) board.undrop(id);
+			board.setMeta("last-drop", undefined);
+			this.#selected = ids[0];
+			this.#note = ids.length === 1 ? `T-${ids[0]} is back.` : `${ids.length} tasks are back.`;
+			return;
+		}
 		if (!t) return;
+		if (offer?.kind === "start" && (key === "y" || key === "x")) {
+			if (offer.id !== this.#shown) throw new Error("That just changed. Have a look first.");
+			return this.#decide([t.id], key === "y");
+		}
+		if (this.#screen === "found" && (key === "Y" || key === "X")) {
+			const ids = this.#offered;
+			return this.#ask(`${key === "Y" ? "Start" : "Drop"} all ${ids.length} of them?`, text => /^y/i.test(text) && this.#decide(ids, key === "Y"), "yes");
+		}
 		if (key === "l") {
 			this.#back = this.#screen === "log" ? this.#back : this.#screen;
 			this.#screen = "log";
@@ -338,11 +452,11 @@ export class BoardView {
 		if (key === "d") {
 			return this.#ask(`Tell T-${t.id}'s agent:`, text => {
 				board.message(t.id, `From the user: ${text}`);
-				this.#dealt(`Passed on to T-${t.id}.`);
+				this.#dealt(board.held(t.id) ? `Noted. T-${t.id}'s agent hears it once you start it.` : `Passed on to T-${t.id}.`);
 			});
 		}
 		if (this.#screen === "log") return;
-		if (key === "\r" && this.#screen === "list") {
+		if (key === "\r" && (this.#screen === "list" || this.#screen === "found")) {
 			this.#screen = "card";
 			this.#scroll = 0;
 			return;
@@ -381,16 +495,18 @@ export class BoardView {
 			this.#note = `Opened ${target}`;
 			return;
 		}
-		if (this.#screen !== "card") return;
-		if (key === "s" && this.host.next) {
-			board.db.query("UPDATE tasks SET snoozed = ? WHERE id = ?").run(Date.now(), t.id);
-			// On to one you haven't seen in this round, also when it's of a lower priority.
-			this.#skipped.add(t.id);
-			this.#selected = board.waitingOnYou().find(x => !this.#skipped.has(x.id))?.id;
-			this.#scroll = 0;
-			if (this.#selected === undefined) this.host.close("That's everything that waits on you.");
+		if (key === "s" && this.host.next && (this.#screen === "found" || (this.#screen === "card" && offer?.kind !== "start"))) {
+			// On to one you haven't seen in this round, also when it's of a lower priority. Sweep finds go together and keep their order.
+			if (this.#screen === "found") for (const id of this.#offered) this.#skipped.add(id);
+			else {
+				board.db.query("UPDATE tasks SET snoozed = ? WHERE id = ?").run(Date.now(), t.id);
+				this.#skipped.add(t.id);
+			}
+			this.#offered = [];
+			if (!this.#go()) this.host.close("That's everything that waits on you.");
 			return;
 		}
+		if (this.#screen !== "card") return;
 		if (key === "r" && t.status === "blocked" && !this.#need(t)) {
 			board.requeue(t.id);
 			return this.#dealt(`T-${t.id} is queued again.`);
@@ -422,9 +538,10 @@ export class BoardView {
 		const pick = /^[1-9]$/.test(key) ? need.options[Number(key) - 1] : undefined;
 		if (need.kind === "match") {
 			if (!pick) return;
-			board.settleMatch(need.id, key === "1");
+			board.settleMatch(need.id, key === "3" ? "drop" : key === "1");
+			if (key === "3") board.setMeta("last-drop", { ids: [t.id], t: Date.now() });
 			if (key === "1") this.#selected = need.other ?? undefined;
-			return this.#dealt(key === "1" ? `Merged into T-${need.other}.` : `Kept T-${t.id} as its own task.`);
+			return this.#dealt(key === "3" ? `Dropped T-${t.id}.` : key === "1" ? `Merged into T-${need.other}.` : `Kept T-${t.id} as its own task.`);
 		}
 		if (pick) {
 			board.resolve(need.id, pick.label, "you");
@@ -445,7 +562,7 @@ export class BoardView {
 		const rest = board.list().filter(t => !ids.has(t.id));
 		const today = new Date().setHours(0, 0, 0, 0);
 		const of = (s: string) => rest.filter(t => t.status === s);
-		return [...mine, ...of("in progress"), ...of("blocked"), ...of("queued"), ...of("complete").filter(t => t.updated >= today).slice(0, 5)];
+		return [...mine.filter(t => t.wait_kind !== "start"), ...mine.filter(t => t.wait_kind === "start").slice(0, FOUND), ...of("in progress"), ...of("blocked"), ...of("queued"), ...of("complete").filter(t => t.updated >= today).slice(0, 5)];
 	}
 }
 
@@ -470,5 +587,6 @@ export function parseTask(text: string): { title: string; kind: string; priority
 	}
 	return { title: rest, kind, priority };
 }
-export const said = (a: { added: string; id: number; match?: number }) =>
-	a.added === "new" ? `Added T-${a.id}.` : a.added === "same" ? `That's T-${a.id} already, so I added it there.` : `Added T-${a.id}. It looks like T-${a.match}, so it waits for you to say if it's the same.`;
+export const said = (a: { added: string; id: number; match?: number; held?: boolean; started?: boolean }) =>
+	a.added === "dropped" ? `Not added: the user dropped T-${a.id}, which is this one. If it's something else, or something new happened to it since, add it again with news saying what's new. Otherwise leave it.`
+	: a.added === "new" ? `Added T-${a.id}.${a.held ? " It waits for the user to start it." : ""}` : a.started ? `That's T-${a.id}, which a sweep had found. It starts now.` : a.added === "same" ? `That's T-${a.id} already, so I added it there.` : `Added T-${a.id}. It looks like T-${a.match}, so it waits for you to say if it's the same.`;

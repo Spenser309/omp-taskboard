@@ -435,18 +435,19 @@ export function startCheck(host: Host, task: Task): Run {
 export async function sweep(host: Host, dir: string, since: string, stopped: () => boolean): Promise<string> {
 	const { board, config } = host;
 	const session = await openSession(host, { id: SWEEP_ID, name: "Sweep", cwd: dir, file: null, dir: path.join(board.home, "logs", "sweeps"), rules: "You read the user's MCP servers and file tasks with board_add and facts with board_learn. You can't do anything else.", tools: SWEEP_TOOLS });
-	const before = board.list().length;
+	const before = board.newestId();
 	const deadline = Date.now() + 15 * 60_000;
 	try {
 		board.setMeta("sweep-log", session.sessionFile);
 		const over = () => stopped() || Date.now() > deadline;
-		await Promise.race([session.prompt(sweepPrompt(since, config.sweep.notes, config.repos.map(r => path.basename(r)), board.list(false), board.openQuestions()), { expandPromptTemplates: false, attribution: "agent" }), (async () => { while (!over()) await sleep(250); })()]);
+		await Promise.race([session.prompt(sweepPrompt(since, config.sweep.notes, config.repos.map(r => path.basename(r)), board.list(false), board.openQuestions(), board.droppedTasks()), { expandPromptTemplates: false, attribution: "agent" }), (async () => { while (!over()) await sleep(250); })()]);
 		await settle(session, over);
 		const last = lastAssistant(session);
 		if (last.error) throw new Error(last.error);
 		if (over()) throw new Error(stopped() ? "it was stopped" : "it took longer than 15 minutes");
-		const n = board.list().length - before;
-		return `${n === 0 ? "nothing new" : `${n} new task${n === 1 ? "" : "s"}`}. ${oneLine(last.text, 200)}`;
+		const n = board.list().filter(t => t.id > before && t.source === "sweep").length;
+		const waits = config.sweep.startByItself ? "" : `, ${n === 1 ? "it waits" : "they wait"} for you in /${config.commands.next}`;
+		return `${n === 0 ? "nothing new" : `${n} new task${n === 1 ? "" : "s"}${waits}`}. ${oneLine(last.text, 200)}`;
 	} finally {
 		await halt(session);
 		await Promise.race([session.dispose().catch(() => {}), sleep(10_000)]);

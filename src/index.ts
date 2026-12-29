@@ -76,6 +76,7 @@ export default function (pi: any) {
 	tool("board_add", "Add a task to the user's board, one per deliverable. Another agent does it in the background.", z.object({
 		title: z.string().describe("What to hand over, starting with a verb"), kind, priority, brief: z.string().optional().describe("Everything someone needs to do it, with every limit the user gave"),
 		repo: z.string().optional().describe("Folder or name of the repo, when it isn't the current one"), source_ref: z.string().optional().describe("The item's own link or id, when it came from somewhere"),
+		why_yours: z.string().optional().describe("Sweeps only, and always then: why it's the user's to do, in one sentence"), news: z.string().optional().describe("Sweeps only: what's new about an item the user dropped before"),
 	}), (a, ctx) => {
 		const who = me(ctx);
 		if (who.kind !== "main" && who.kind !== "sweep") throw new Error("Task agents don't add tasks. Put it in your summary.");
@@ -88,7 +89,9 @@ export default function (pi: any) {
 			if (known ?? given) dir = (known ?? given)!;
 			else question = { question: `Which folder is the repo for this? "${oneLine(a.repo, 80)}" isn't one I know.` };
 		} else if (who.kind === "sweep" && typeOf(a.kind).branch && !repoRoot(ctx.cwd)) question = { question: "Which repo is this for?" };
-		const added = board.add({ ...a, source: who.kind === "sweep" ? "sweep" : "you", dir, question });
+		const swept = who.kind === "sweep";
+		if (swept) need(a.why_yours, "why_yours");
+		const added = board.add({ ...a, source: swept ? "sweep" : "you", dir, question, hold: swept && !config.sweep.startByItself, why: a.why_yours });
 		s.scheduler?.poke();
 		return said(added);
 	});
@@ -99,7 +102,7 @@ export default function (pi: any) {
 		if (me(ctx).kind !== "main") throw new Error("Only your own chat changes tasks.");
 		const t = board.must(a.task);
 		const done = {
-			tell: () => (board.message(t.id, `From the user: ${need(a.text, "text")}`), `Passed on to T-${t.id}.`),
+			tell: () => (board.message(t.id, `From the user: ${need(a.text, "text")}`), board.held(t.id) ? `Noted for T-${t.id}. A sweep found it and it hasn't started: the user starts it with y in /${config.commands.next}.` : `Passed on to T-${t.id}.`),
 			priority: () => (board.set(t.id, { priority: PRIORITIES.indexOf(need(a.priority, "priority")) }), `T-${t.id} is ${a.priority} now.`),
 			split: () => `Split into ${board.split(t.id, need(a.parts, "parts")).map(i => `T-${i}`).join(", ")}.`,
 			merge: () => (board.merge(t.id, need(a.into, "into")), `T-${t.id} is part of T-${a.into} now.`),
@@ -348,7 +351,7 @@ export default function (pi: any) {
 		if (next && !board.waitingOnYou().length) return ctx.ui.notify("Nothing is waiting on you.", "info");
 		if (ctx.mode !== "tui") return pi.sendMessage({ customType: "board", content: next ? new BoardView({ board, close() {}, height: () => 0, next: true, dir: ctx.cwd }).render(100).join("\n").replace(/\x1b\[[0-9;]*m/g, "") : board.list().map(line).join("\n"), display: true });
 		const word = await ctx.ui.custom((ui: any, _theme: unknown, _keys: unknown, done: (v?: string) => void) => {
-			const view = new BoardView({ board, close: done, height: () => process.stdout.rows || 40, next, dir: repoRoot(ctx.cwd) ?? ctx.cwd });
+			const view = new BoardView({ board, close: done, height: () => ui.size?.().rows || process.stdout.rows || 40, next, dir: repoRoot(ctx.cwd) ?? ctx.cwd });
 			let seen = board.version();
 			const timer = setInterval(() => board.version() !== seen && ((seen = board.version()), ui.requestRender?.()), 500);
 			return {
@@ -400,9 +403,10 @@ export default function (pi: any) {
 		if (me(ctx).kind !== "main" || s.scheduler) return;
 		if (ctx.mode !== "tui" && process.env.OMP_BOARD_RUN !== "1") return;
 		const tell = () => {
-			const mine = board.waitingOnYou().length;
+			const found = board.fromSweeps().length;
+			const mine = board.waitingOnYou().length - found;
 			const n = night();
-			ctx.ui.setStatus?.("board", mine ? `${mine} blocked on you, /${c.next}` : n ? "night shift on" : undefined);
+			ctx.ui.setStatus?.("board", mine || found ? `${[mine && `${mine} blocked on you`, found && `${found} new from sweeps`].filter(Boolean).join(", ")}, /${c.next}` : n ? "night shift on" : undefined);
 		};
 		s.scheduler = new Scheduler({ pi, ctx, board, config, log: text => pi.logger?.warn?.(`taskboard: ${text}`) }, tell);
 		if (config.sidebar && pane() && ctx.mode === "tui") openPane(ctx.cwd);
@@ -414,10 +418,11 @@ export default function (pi: any) {
 		s.scheduler = undefined;
 		await it.close();
 	});
-	// For your own /sweep or other plugins: pi.events.emit("board:add", { title, kind, priority, brief, source_ref, dir }).
+	// For your own /sweep or other plugins: pi.events.emit("board:add", { title, kind, priority, brief, source_ref, dir, why_yours }).
+	// They wait for you to start them, like a sweep's own.
 	pi.events?.on?.("board:add", (t: any) => {
 		try {
-			board.add({ ...t, title: String(t?.title ?? ""), dir: t?.dir ?? process.cwd(), source: "sweep" });
+			board.add({ ...t, title: String(t?.title ?? ""), dir: t?.dir ?? process.cwd(), source: "sweep", hold: !config.sweep.startByItself, why: t?.why_yours });
 			s.scheduler?.poke();
 		} catch (error) {
 			pi.logger?.warn?.(`taskboard: ${(error as Error).message}`);
@@ -429,6 +434,6 @@ function need<T>(v: T | undefined | null, name: string): T {
 	return v;
 }
 const kindsNow = () => Object.fromEntries(kinds().map(k => [k, 1]));
-const line = (t: Task) => `T-${t.id} [${typeOf(t.kind).short}, ${PRIORITIES[t.priority]}] ${t.title}: ${t.status}${t.status === "blocked" ? ` on ${t.waiting_on}` : t.status === "in progress" ? `, ${stageLabel(t)}` : ""}${t.conf ? `, ${t.conf} confidence` : ""}`;
+const line = (t: Task) => `T-${t.id} [${typeOf(t.kind).short}, ${PRIORITIES[t.priority]}] ${t.title}: ${t.status}${t.wait_kind === "start" ? ", found by a sweep, the user hasn't started it" : t.status === "blocked" ? ` on ${t.waiting_on}` : t.status === "in progress" ? `, ${stageLabel(t)}` : ""}${t.conf ? `, ${t.conf} confidence` : ""}`;
 export type { Refusal };
 export { SELF };

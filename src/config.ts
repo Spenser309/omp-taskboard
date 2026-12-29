@@ -71,6 +71,8 @@ export const DEFAULTS = {
 	sweep: {
 		/** While omp is open. After a break it catches up with one sweep. 0 = only when you run /sweep. */
 		everyMinutes: 60,
+		/** true: what a sweep finds starts by itself. false: each waits until you start or drop it in /next or on the board. */
+		startByItself: false,
 		/** Added to the sweep's instructions, for example which queues are yours. */
 		notes: "",
 	},

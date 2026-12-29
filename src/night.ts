@@ -82,6 +82,7 @@ export class Night {
 	#answer(s: State) {
 		const board = this.#board;
 		for (const t of board.waitingOnYou()) {
+			if (board.held(t.id)) continue;
 			for (const n of board.needs(t.id)) {
 				if (n.kind !== "question") continue;
 				const verdict = this.verdict(n, t.conf, board.nightAnswers(t.id, s.startedAt));
@@ -127,13 +128,15 @@ export class Night {
 		const board = this.#board;
 		const mcp = (pi.getAllTools?.() ?? []).filter((t: any) => t.mcpServerName);
 		const reads = mcp.filter((t: any) => t.mcpReadOnlyHint === true).length;
-		const waiting = board.waitingOnYou().flatMap(t => board.needs(t.id).map(n => ({ t, n })));
+		const found = board.fromSweeps().length;
+		const waiting = board.waitingOnYou().filter(t => t.wait_kind !== "start").flatMap(t => board.needs(t.id).filter(n => n.kind !== "start").map(n => ({ t, n })));
 		const lines = [
 			`Nothing was started. In ${cwd}, tonight until ${config.night.stopAt}:`,
 			`- ${board.list(false).filter(t => t.status === "queued").length} queued tasks would run, ${config.work.maxAtOnce} at once.`,
 			`- MCP tools: ${mcp.length} connected, ${reads} say they only read, ${config.allow.mcp.length} allowed by you, ${config.deny.mcp.length} blocked by you.`,
 			`- Shell: pwd, ls, read-only git${config.allow.commands.length ? `, and ${config.allow.commands.join("; ")}` : ""}. Tests: ${config.work.tests.join("; ") || "none set"}.`,
 			`- Limit: ${config.night.maxTokens ? `${config.night.maxTokens.toLocaleString("en-US")} tokens` : "no token limit"}.`,
+			...(found ? [`- ${found} found by sweeps would stay as they are. Only you start those.`] : []),
 			...waiting.map(({ t, n }) => {
 				const v = n.kind === "question" && config.night.answerEasyQuestions ? this.verdict(n, t.conf, 0) : { easy: false as const, why: n.kind === "question" ? "answering is off" : "only you can approve or merge" };
 				return `- T-${t.id} "${oneLine(n.question, 100)}": ${v.easy ? `would answer "${v.answer}"` : `would leave it, ${v.why}`}`;
@@ -147,7 +150,8 @@ export function report(board: Board, from: number, to: number, why: string, o: {
 	const all = board.list();
 	const touched = all.filter(t => t.updated >= from || board.eventsBetween(t.id, from, to).length);
 	const done = touched.filter(t => t.status === "complete" || (t.status === "blocked" && t.wait_kind === "review"));
-	const parked = board.waitingOnYou().filter(t => t.wait_kind !== "review");
+	const parked = board.waitingOnYou().filter(t => t.wait_kind !== "review" && t.wait_kind !== "start");
+	const found = board.fromSweeps();
 	const answered = board.answeredBetween(from, to);
 	const removed = board.droppedBetween(from, to);
 	const refused = board.allRefusals(from).filter(r => r.hard);
@@ -155,19 +159,19 @@ export function report(board: Board, from: number, to: number, why: string, o: {
 	const list = (rows: string[], none: string) => (rows.length ? rows.join("\n") : none);
 	return `# Night of ${stamp(from).slice(0, 10)}
 
-${done.length} ready for your review, ${parked.length} waiting on you, ${answered.length} easy question${answered.length === 1 ? "" : "s"} answered, nothing approved. ${hhmm(from)} to ${hhmm(to)}, ended because ${why}. ${board.spentSince(from).toLocaleString("en-US")} tokens.${o.wanted && !o.awake ? "\n\nIt couldn't keep the computer awake." : ""}
+${done.length} ready for your review, ${parked.length} waiting on you, ${found.length ? `${found.length} new from sweeps, ` : ""}${answered.length} easy question${answered.length === 1 ? "" : "s"} answered, nothing approved. ${hhmm(from)} to ${hhmm(to)}, ended because ${why}. ${board.spentSince(from).toLocaleString("en-US")} tokens.${o.wanted && !o.awake ? "\n\nIt couldn't keep the computer awake." : ""}
 
 ## Got done
 ${list(done.map(t => `- **T-${t.id} ${t.title}** (${typeOf(t.kind).name}${t.conf ? `, ${t.conf} confidence` : ""}): ${oneLine(t.report ?? "no summary", 500)}${t.branch ? ` Branch ${t.branch}.` : ""}`), "Nothing finished.")}
 
 ## Waiting on you
 ${list(parked.map(t => {
-		const needs = board.needs(t.id);
+		const needs = board.needs(t.id).filter(n => n.kind !== "start");
 		return needs.length
 			? needs.map(n => `- **T-${t.id} ${t.title}**, ${PRIORITIES[t.priority]}: ${oneLine(n.question, 400)}\n  Left for you because ${n.kind === "approval" ? "only you approve" : n.kind === "match" ? "only you say if two tasks are the same" : (board.meta<string>(`parked:${n.id}`) ?? "it came in at the end")}.`).join("\n")
 			: `- **T-${t.id} ${t.title}**, ${PRIORITIES[t.priority]}: it got stuck. ${oneLine(t.report ?? "", 400)}`;
 	}), "Nothing.")}
-
+${found.length ? `\n## New from sweeps, for you to start or drop\n${found.map(t => `- **T-${t.id} ${t.title}** (${typeOf(t.kind).name}, ${PRIORITIES[t.priority]})${board.needs(t.id).find(n => n.kind === "start")?.why ? `: ${oneLine(board.needs(t.id).find(n => n.kind === "start")!.why, 300)}` : ""}`).join("\n")}\n` : ""}
 ## Questions answered for you
 ${list(answered.map(n => `- T-${n.task}: ${oneLine(n.question, 400)}\n  Answer: **${n.answer}**. Why it counted as easy: ${n.why}.`), "None.")}
 

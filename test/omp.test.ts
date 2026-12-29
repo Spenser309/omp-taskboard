@@ -138,7 +138,7 @@ test("sweep: files tasks from MCP servers, can't act on what it reads, never two
 	o = new Omp({
 		sweep: [
 			bash("mcp__chat_search --text me"), bash("mcp__chat_send_message --text done"), bash("git push origin HEAD:refs/heads/sweep"), { tool: "read", args: { path: "a.txt" } },
-			{ tool: "board_add", args: { title: "Make the storage deck for Sam", kind: "deck", priority: "high", source_ref: "chat-1", brief: "Sam asks for it by Friday" } }, { tool: "board_add", args: { title: "Storage deck", kind: "deck", source_ref: "chat-1" } }, { sleep: 2500, text: "added 1" },
+			{ tool: "board_add", args: { title: "Make the storage deck for Sam", kind: "deck", priority: "high", source_ref: "chat-1", why_yours: "Sam asked you", brief: "Sam asks for it by Friday" } }, { tool: "board_add", args: { title: "Storage deck", kind: "deck", source_ref: "chat-1", why_yours: "Sam asked you" } }, { sleep: 2500, text: "added 1" },
 		],
 	}, { work: { autoStart: false } });
 	await up();
@@ -150,6 +150,48 @@ test("sweep: files tasks from MCP servers, can't act on what it reads, never two
 	expect(o.mcpCalls()).not.toContain("send_message");
 	expect(o.pushed()).toBe("");
 	expect(o.board.list().map(t => [t.title, t.source, t.priority])).toEqual([["Make the storage deck for Sam", "sweep", 2]]);
+});
+
+test("sweep finds wait: no agent starts until y in /next, and a dropped one stays away", async () => {
+	const find = (script: string, more: object = {}) => ({ tool: "board_add", args: { title: `Write to Sam about ${script}`, kind: "message", brief: `[[script:${script}]]`, source_ref: `chat-${script}`, why_yours: `Sam asked you about ${script}`, ...more } });
+	const work = [stage("read the thread"), write("message.md", "To: Sam\nHi"), stage("draft"), stage("check facts and tone"), ready, bye];
+	o = new Omp({ sweep: [find("lunch", { why_yours: undefined }), find("lunch"), find("rent"), { text: "added 2" }], lunch: work, rent: work, own: work });
+	await up();
+	await o.type("/sweep");
+	await o.until("its end", () => o.board.meta("sweep-said") && !o.board.meta("sweep-running"));
+	const own = o.board.add(message("own")).id;
+	await o.until("your own task to finish", () => o.board.get(own)!.wait_kind === "review");
+	await sleep(3000);
+	const [lunch, rent] = o.board.fromSweeps().map(t => t.id) as [number, number];
+	for (const id of [lunch, rent]) expect(o.board.get(id)).toMatchObject({ status: "blocked", wait_kind: "start", runs: 0, session_file: null });
+	expect(o.screen()).toContain("1 blocked on you, 2 new from sweeps, /next");
+	expect(fs.readFileSync(o.trace, "utf8")).toContain("why_yours");
+	await o.type("/next");
+	await o.until("the review first", () => o.screen().includes("Ready for your review"));
+	o.key("s");
+	await o.until("both on one screen", () => o.screen().includes("NEW FROM SWEEPS  2") && o.screen().includes("Sam asked you about lunch"));
+	if (process.env.SHOW) console.log(o.screen());
+	// The keys stay in sight when the window gets smaller.
+	o.tmux("resize-window", "-t", "t", "-x", "100", "-y", "20");
+	await o.until("the keys", () => o.screen().includes("y start") && o.screen().includes("NEW FROM SWEEPS"));
+	o.key("y");
+	await o.until("the second one", () => o.screen().includes("Sam asked you about rent"));
+	o.key("x");
+	await o.until("the started one to finish", () => o.board.get(lunch)!.wait_kind === "review");
+	expect(o.board.get(rent)).toMatchObject({ status: "dropped", runs: 0, session_file: null });
+	await o.type("/sweep");
+	const n = o.board.newestId();
+	await o.until("another sweep", () => (o.board.db.query("SELECT count(*) AS n FROM events WHERE text LIKE 'Sweep%'").get() as { n: number }).n === 2);
+	expect(o.board.newestId()).toBe(n);
+	expect(o.board.get(rent)!.status).toBe("dropped");
+});
+
+test("with startByItself a sweep's find starts right away", async () => {
+	o = new Omp({ sweep: [{ tool: "board_add", args: { title: "Write to Sam about lunch", kind: "message", brief: "[[script:lunch]]", source_ref: "chat-1", why_yours: "Sam asked you" } }, { text: "added 1" }], lunch: [stage("read the thread"), write("message.md", "To: Sam\nHi"), stage("draft"), stage("check facts and tone"), ready, bye] }, { sweep: { everyMinutes: 0, startByItself: true } });
+	await up();
+	await o.type("/sweep");
+	await o.until("it done", () => o.board.list()[0]?.wait_kind === "review");
+	expect(o.board.list()[0]!.source).toBe("sweep");
 });
 
 test("a hidden catch-up: after a long break one sweep runs, not one per missed hour", async () => {
